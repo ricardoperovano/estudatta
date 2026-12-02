@@ -46,6 +46,9 @@ _NUM = r"(\d{1,3})(?:\.(\d{1,3}))?(?:\.(\d{1,3}))?[.)]?"
 RE_NUM_ALONE = re.compile(rf"^{_NUM}$")
 RE_NUM_INLINE = re.compile(rf"^{_NUM}\s+(\S.*)$")
 RE_DASH_MARK = re.compile(r"^[—–]\s+(?=[a-zà-ÿ])")
+RE_PAGE_FOOTER = re.compile(
+    r"^(?:p[áa]g(?:ina)?\.?|page)\s*\d+(?:\s*(?:de|of|/)\s*\d+)?$", re.IGNORECASE
+)
 RE_EDGE_NUMBER = re.compile(r"^\d{1,4}\s+|\s+\d{1,4}$")
 RE_SENTENCE_END = re.compile(r"[.!?]\s+")
 TERMINAL = (".", "!", "?", ";")
@@ -105,7 +108,10 @@ def looks_like_heading(s: str) -> bool:
 
 
 def _running_key(text: str) -> str:
-    """Chave para achar cabeçalho/rodapé: o texto sem o número de página das pontas."""
+    """Chave para achar cabeçalho/rodapé: o texto sem o número de página das pontas. "Página 41
+    de 60" e "Página 42 de 60" são a mesma linha."""
+    if RE_PAGE_FOOTER.match(text):
+        return "página # de #"
     key = text
     for _i in range(2):
         key = RE_EDGE_NUMBER.sub("", key).strip()

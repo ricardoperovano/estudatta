@@ -410,6 +410,38 @@ def parse_csv(content: str) -> dict:
 # --- PDF -------------------------------------------------------------------------
 
 
+WORD_PER_LINE_MIN = 30  # palavras na página para valer a pena conferir
+
+
+def rejoin_words(text: str) -> str:
+    """Remonta as linhas de uma página que saiu do PDF com **uma palavra por linha**.
+
+    Alguns geradores gravam cada palavra como um trecho de texto separado, e a extração devolve
+    "LÍNGUA", linha em branco, "PORTUGUESA:", linha em branco, "1."… Nesse desenho, uma linha em
+    branco entre duas palavras é o espaço e duas ou mais são a quebra de linha de verdade.
+    Página com texto normal volta como veio.
+    """
+    lines = text.split("\n")
+    words = [ln for ln in lines if ln.strip()]
+    if len(words) < WORD_PER_LINE_MIN or sum(len(w.split()) == 1 for w in words) < 0.9 * len(words):
+        return text
+    out: list[str] = []
+    current: list[str] = []
+    blanks = 0
+    for ln in lines:
+        if not ln.strip():
+            blanks += 1
+            continue
+        if blanks >= 2 and current:
+            out.append(" ".join(current))
+            current = []
+        current.append(ln.strip())
+        blanks = 0
+    if current:
+        out.append(" ".join(current))
+    return "\n".join(out)
+
+
 def extract_pdf_pages(data: bytes) -> tuple[list[tuple[int, str]], int]:
     """Extrai texto por página com limites de páginas e de tempo. Retorna ([(página, texto)], total)."""
     from pypdf import PdfReader
@@ -460,7 +492,7 @@ def extract_pdf_pages(data: bytes) -> tuple[list[tuple[int, str]], int]:
             text = page.extract_text() or ""
         except Exception:  # noqa: BLE001
             text = ""
-        pages.append((i, text))
+        pages.append((i, rejoin_words(text)))
     return pages, total
 
 

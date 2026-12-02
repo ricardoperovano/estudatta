@@ -160,3 +160,165 @@ def test_full_notice_is_narrowed_to_the_syllabus_annex():
     # documento que já é só o conteúdo, ou sem esse título, volta inteiro
     plain = lines(["HISTÓRIA", "1. Antiguidade.", "2. Idade Média."])
     assert syllabus_region(plain) == plain
+
+
+# --- parágrafos com itens numerados e PDF que sai uma palavra por linha ----------------------
+
+INLINE = [
+    "CÂMARA MUNICIPAL DE EXEMPLO",
+    "ANEXO II – CONTEÚDO PROGRAMÁTICO",
+    "NÍVEL MÉDIO COMPLETO",
+    "Conteúdo comum aos cargos",
+    "LÍNGUA PORTUGUESA : 1. Leitura e compreensão de textos; 2. Coesão e coerência textual; 3. "
+    "Emprego das classes de palavras: artigo, substantivo e verbo; 4. Acentuação gráfica.",
+    "INFORMÁTICA: 1. Hardware e sistemas operacionais: 1.1. Componentes do computador; 1.2. "
+    "Sistemas Windows 10/11 e Linux: arquivos e pastas. 2. Editores de textos: 2.1. Formatação; "
+    "2.2. Impressão. 3. Segurança da informação.",
+    "Conteúdo específico do cargo",
+    "Auxiliar Administrativo: 1. Conceitos Básicos de Administração; 2. Noções de Administração "
+    "Pública: Conceitos e Princípios; 3. Gestão de Documentos.",
+    "NÍVEL SUPERIOR COMPLETO",
+    "Conteúdo específico do cargo",
+    "Arquivista:",
+    "1. Fundamentos arquivísticos; 1.1. Conceitos e teorias; 1.2. Documento de Arquivo; 2. "
+    "Legislação: 2.1. Lei nº 8.159, de 8 de janeiro de 1991; 3. Gestão de Documentos.",
+]
+
+
+def tree(subject: dict) -> list[list[str]]:
+    return [[t["title"], *(c["title"] for c in t["children"])] for t in subject["topics"]]
+
+
+def test_numbered_items_inside_the_paragraph_become_topics_and_subtopics():
+    p = labeled_proposal(lines(INLINE))
+    assert p is not None
+    subjects = {s["title"]: s for s in p["subjects"]}
+    # o nível (maiúsculas) e a parte dele (texto comum) acompanham a matéria
+    assert list(subjects) == [
+        "LÍNGUA PORTUGUESA · NÍVEL MÉDIO COMPLETO – Conteúdo comum aos cargos",
+        "INFORMÁTICA · NÍVEL MÉDIO COMPLETO – Conteúdo comum aos cargos",
+        "Auxiliar Administrativo · NÍVEL MÉDIO COMPLETO – Conteúdo específico do cargo",
+        "Arquivista · NÍVEL SUPERIOR COMPLETO – Conteúdo específico do cargo",
+    ]
+    portugues, informatica, auxiliar, arquivista = (tree(s) for s in subjects.values())
+    assert portugues == [
+        ["Leitura e compreensão de textos"],
+        ["Coesão e coerência textual"],
+        ["Emprego das classes de palavras: artigo, substantivo e verbo"],
+        ["Acentuação gráfica"],
+    ]
+    assert informatica == [
+        [
+            "Hardware e sistemas operacionais",
+            "Componentes do computador",
+            "Sistemas Windows 10/11 e Linux: arquivos e pastas",  # "10/11" não é número de item
+        ],
+        ["Editores de textos", "Formatação", "Impressão"],
+        ["Segurança da informação"],
+    ]
+    # rótulo em texto comum vale quando abre uma lista numerada; "Pública: Conceitos" não abre
+    assert auxiliar == [
+        ["Conceitos Básicos de Administração"],
+        ["Noções de Administração Pública: Conceitos e Princípios"],
+        ["Gestão de Documentos"],
+    ]
+    # rótulo sozinho na linha, com a lista na de baixo; "8.159" é número de lei
+    assert arquivista == [
+        ["Fundamentos arquivísticos", "Conceitos e teorias", "Documento de Arquivo"],
+        ["Legislação", "Lei nº 8.159, de 8 de janeiro de 1991"],
+        ["Gestão de Documentos"],
+    ]
+
+
+def test_pasted_paragraphs_with_a_label_in_the_middle_of_a_line():
+    """Texto copiado do PDF: as linhas quebram onde a coluna acaba, e a matéria seguinte começa
+    no meio de uma linha, depois do ponto final da anterior."""
+    pasted = [
+        "LÍNGUA PORTUGUESA: 1. Leitura e compreensão de textos verbais; 2. Domínio de elementos da",
+        "situação sociocomunicativa; 3. Figuras de linguagem e vícios de",
+        "linguagem. INFORMÁTICA: 1. Hardware e software: 1.1. Componentes básicos do computador; 1.2.",
+        "Conceitos de hardware. 2. Editores de textos. 3. Segurança da",
+        "informação.",
+        "Conteúdo específico do cargo",
+        "Auxiliar Administrativo: 1. Conceitos Básicos de Administração; 2. Noções de Administração",
+        "Pública: Conceitos e Princípios; 3. Gestão de Documentos.",
+    ]
+    p = parse_text("\n".join(pasted))
+    assert p["stats"]["layout"] == "labeled"
+    assert [s["title"] for s in p["subjects"]] == [
+        "LÍNGUA PORTUGUESA",
+        "INFORMÁTICA",
+        "Auxiliar Administrativo · Conteúdo específico do cargo",
+    ]
+    assert tree(p["subjects"][0]) == [
+        ["Leitura e compreensão de textos verbais"],
+        ["Domínio de elementos da situação sociocomunicativa"],
+        ["Figuras de linguagem e vícios de linguagem"],
+    ]
+    assert tree(p["subjects"][1])[0] == [
+        "Hardware e software",
+        "Componentes básicos do computador",
+        "Conceitos de hardware",
+    ]
+
+
+def test_pasted_list_without_the_subject_name_goes_under_geral():
+    pasted = (
+        " 1. Leitura de textos; 2. Coesão textual; 3. Classes de palavras; 4. Crase; 5.\n"
+        "Acentuação gráfica; 6. Ortografia oficial vigente."
+    )
+    p = parse_text(pasted)
+    assert p["stats"]["layout"] == "labeled"
+    assert [s["title"] for s in p["subjects"]] == ["Geral"]
+    assert [t["title"] for t in p["subjects"][0]["topics"]] == [
+        "Leitura de textos",
+        "Coesão textual",
+        "Classes de palavras",
+        "Crase",
+        "Acentuação gráfica",
+        "Ortografia oficial vigente",
+    ]
+    # lista curta demais, ou frase com números soltos, continua no leitor geral
+    assert labeled_proposal(lines(["1. Um; 2. Dois; 3. Três."])) is None
+    assert labeled_proposal(lines(["Em 2026 houve 3 provas e 12 aprovados."])) is None
+
+
+def test_pdf_extracted_one_word_per_line_gets_its_lines_back():
+    """Há PDF em que cada palavra é gravada como um trecho separado: a extração devolve uma
+    palavra por linha. Uma linha em branco entre palavras é o espaço; duas ou mais, a quebra."""
+    from app.services.imports import pdf_lines, rejoin_words
+
+    def scatter(rows: list[str]) -> str:
+        return "\n \n \n".join("\n \n".join(row.split()) for row in rows)
+
+    page = scatter(INLINE)
+    assert page.count("\n") > 200 and "LÍNGUA PORTUGUESA" not in page
+    fixed = rejoin_words(page)
+    assert fixed.split("\n") == [" ".join(row.split()) for row in INLINE]
+    p = edital_proposal(pdf_lines([(1, fixed)]), source="pdf")
+    assert p["stats"]["layout"] == "labeled" and p["stats"]["subjects"] == 4
+    # página normal não é tocada
+    normal = "LÍNGUA PORTUGUESA: Ortografia.\n\nMATEMÁTICA: Frações e porcentagem.\n"
+    assert rejoin_words(normal) == normal
+    assert rejoin_words("uma\n \nlinha\n \ncurta") == "uma\n \nlinha\n \ncurta"
+
+
+def test_page_footer_is_not_a_section():
+    """ "Página 3 de 9" muda de número a cada página e ficava no meio do conteúdo, como se fosse
+    o nome de uma seção."""
+    pages = []
+    for n in range(1, 5):
+        pages.append(
+            [
+                f"MATÉRIA {'ABCD'[n - 1]}: Primeiro assunto da página. Segundo assunto da página.",
+                f"Página {n} de 4",
+            ]
+        )
+    doc = [Line(t, n) for n, page in enumerate(pages, start=1) for t in page]
+    p = labeled_proposal(doc)
+    assert [s["title"] for s in p["subjects"]] == [
+        "MATÉRIA A",
+        "MATÉRIA B",
+        "MATÉRIA C",
+        "MATÉRIA D",
+    ]
