@@ -411,35 +411,99 @@ def parse_csv(content: str) -> dict:
 
 
 WORD_PER_LINE_MIN = 30  # palavras na página para valer a pena conferir
+WORD_PER_LINE_SHARE = 0.6  # numa página normal, quase nenhuma linha tem uma palavra só
+RE_WORD_AND_GAP = re.compile(r"(\S+)(\s*)")
+RE_WIDE_GAP = re.compile(r" {3,}")
+RE_SPACE_BEFORE_PUNCT = re.compile(r" +([,.;:!?])(?=\s|$)")
+
+
+def word_per_line(text: str) -> bool:
+    """A página saiu da extração com (quase) uma palavra por linha?"""
+    lines = [ln for ln in text.split("\n") if ln.strip()]
+    single = sum(len(ln.split()) == 1 for ln in lines)
+    return len(lines) >= WORD_PER_LINE_MIN and single >= WORD_PER_LINE_SHARE * len(lines)
+
+
+def pdfium_page_texts(data: bytes, page_numbers: list[int]) -> dict[int, str]:
+    """Texto das páginas pedidas (contadas de 1) lido pelo pdfium, o motor de PDF do Chrome.
+
+    Em PDF que grava cada palavra como um trecho separado, a extração normal perde as linhas e o
+    pdfium não: ele as remonta pela posição, como numa seleção de texto no navegador. Qualquer
+    falha (biblioteca ausente, arquivo que ele não abre) devolve o que deu para ler, sem erro.
+    """
+    out: dict[int, str] = {}
+    try:
+        import pypdfium2 as pdfium
+
+        pdf = pdfium.PdfDocument(data)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("import.pdfium_unavailable", error=type(exc).__name__)
+        return out
+    try:
+        for number in page_numbers:
+            try:
+                page = pdf[number - 1]
+                textpage = page.get_textpage()
+                text = textpage.get_text_range()
+                textpage.close()
+                page.close()
+            except Exception as exc:  # noqa: BLE001
+                log.warning("import.pdfium_page_failed", page=number, error=type(exc).__name__)
+                continue
+            # \x02 é a marca do pdfium para palavra hifenizada na quebra de linha
+            out[number] = text.replace("\r\n", "\n").replace("\r", "\n").replace("\x02", "-")
+    finally:
+        pdf.close()
+    return out
+
+
+def repair_scattered_pages(data: bytes, pages: list[tuple[int, str]]) -> list[tuple[int, str]]:
+    """Conserta as páginas que saíram com uma palavra por linha: relê pelo pdfium e, se ele não
+    resolver (ou devolver bem menos texto), remonta as linhas pelo tamanho dos vãos."""
+    broken = [n for n, text in pages if word_per_line(text)]
+    if not broken:
+        return pages
+    reread = pdfium_page_texts(data, broken)
+    fixed: list[tuple[int, str]] = []
+    for n, text in pages:
+        if n in broken:
+            better = reread.get(n, "")
+            enough = len(better.split()) >= 0.7 * len(text.split())
+            text = better if (enough and not word_per_line(better)) else rejoin_words(text)
+        fixed.append((n, text))
+    log.info(
+        "import.scattered_pages", pages=len(broken), by_pdfium=sum(n in reread for n in broken)
+    )
+    return fixed
 
 
 def rejoin_words(text: str) -> str:
     """Remonta as linhas de uma página que saiu do PDF com **uma palavra por linha**.
 
     Alguns geradores gravam cada palavra como um trecho de texto separado, e a extração devolve
-    "LÍNGUA", linha em branco, "PORTUGUESA:", linha em branco, "1."… Nesse desenho, uma linha em
-    branco entre duas palavras é o espaço e duas ou mais são a quebra de linha de verdade.
+    "LÍNGUA", linha em branco, "PORTUGUESA:", linha em branco, "1."… As quebras de linha deixam
+    de significar alguma coisa; o que sobra é o tamanho do vão entre duas palavras:
+
+    - duas ou mais linhas em branco, ou três ou mais espaços seguidos, são a quebra de verdade
+      (fim de título, de parágrafo, de célula);
+    - qualquer vão menor é só o espaço entre as palavras.
+
     Página com texto normal volta como veio.
     """
-    lines = text.split("\n")
-    words = [ln for ln in lines if ln.strip()]
-    if len(words) < WORD_PER_LINE_MIN or sum(len(w.split()) == 1 for w in words) < 0.9 * len(words):
+    if not word_per_line(text):
         return text
     out: list[str] = []
     current: list[str] = []
-    blanks = 0
-    for ln in lines:
-        if not ln.strip():
-            blanks += 1
-            continue
-        if blanks >= 2 and current:
+    for m in RE_WORD_AND_GAP.finditer(text):
+        current.append(m.group(1))
+        gap = m.group(2)
+        if gap.count("\n") >= 3 or RE_WIDE_GAP.search(gap):
             out.append(" ".join(current))
             current = []
-        current.append(ln.strip())
-        blanks = 0
     if current:
         out.append(" ".join(current))
-    return "\n".join(out)
+    # a pontuação também vem como palavra solta: "(OJ) , até" e "LÍNGUA PORTUGUESA :"
+    return "\n".join(RE_SPACE_BEFORE_PUNCT.sub(r"\1", ln) for ln in out)
 
 
 def extract_pdf_pages(data: bytes) -> tuple[list[tuple[int, str]], int]:
@@ -492,8 +556,8 @@ def extract_pdf_pages(data: bytes) -> tuple[list[tuple[int, str]], int]:
             text = page.extract_text() or ""
         except Exception:  # noqa: BLE001
             text = ""
-        pages.append((i, rejoin_words(text)))
-    return pages, total
+        pages.append((i, text))
+    return repair_scattered_pages(data, pages), total
 
 
 def has_text_layer(pages: list[tuple[int, str]]) -> bool:

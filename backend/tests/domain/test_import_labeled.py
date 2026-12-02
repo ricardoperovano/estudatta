@@ -294,7 +294,8 @@ def test_pdf_extracted_one_word_per_line_gets_its_lines_back():
     page = scatter(INLINE)
     assert page.count("\n") > 200 and "LÍNGUA PORTUGUESA" not in page
     fixed = rejoin_words(page)
-    assert fixed.split("\n") == [" ".join(row.split()) for row in INLINE]
+    # a pontuação solta volta para junto da palavra ("PORTUGUESA :" → "PORTUGUESA:")
+    assert fixed.split("\n") == [" ".join(row.split()).replace(" :", ":") for row in INLINE]
     p = edital_proposal(pdf_lines([(1, fixed)]), source="pdf")
     assert p["stats"]["layout"] == "labeled" and p["stats"]["subjects"] == 4
     # página normal não é tocada
@@ -322,3 +323,70 @@ def test_page_footer_is_not_a_section():
         "MATÉRIA C",
         "MATÉRIA D",
     ]
+
+
+def test_scattered_page_with_wide_gaps_marking_the_real_breaks():
+    """Outra forma do mesmo defeito: a primeira linha de cada bloco vem inteira, com espaços
+    duplos, o resto vem palavra por palavra, e a quebra de verdade são três espaços seguidos."""
+    from app.services.imports import rejoin_words, word_per_line
+
+    tail = "\n \n".join(f"palavra{n}" for n in range(40))
+    page = (
+        "ANEXO  IV  \nCONTEÚDO  PROGRAMÁTICO   Observação :  Considerar-se-á  a  legislação  \n"
+        f"vigente\n \n(OJ)\n,\n \naté\n \no\n \nEdital.\n   LÍNGUA  PORTUGUESA :  Ortografia.  "
+        f"Crase.  \n{tail}"
+    )
+    assert word_per_line(page)
+    assert rejoin_words(page).split("\n")[:3] == [
+        "ANEXO IV CONTEÚDO PROGRAMÁTICO",
+        "Observação: Considerar-se-á a legislação vigente (OJ), até o Edital.",
+        "LÍNGUA PORTUGUESA: Ortografia. Crase. " + " ".join(f"palavra{n}" for n in range(40)),
+    ]
+
+
+def test_scattered_pages_are_reread_by_pdfium_when_it_does_better(monkeypatch):
+    from app.services import imports as imports_service
+
+    scattered = "\n \n".join(f"palavra{n}" for n in range(60))
+    good = (
+        "LÍNGUA PORTUGUESA: "
+        + " ".join(f"palavra{n}" for n in range(30))
+        + "\n"
+        + " ".join(f"palavra{n}" for n in range(30, 60))
+    )
+    normal = "MATEMÁTICA: Frações e porcentagem.\nJuros simples."
+    asked: list[list[int]] = []
+
+    def fake(data: bytes, numbers: list[int]) -> dict[int, str]:
+        asked.append(numbers)
+        return {2: good}
+
+    monkeypatch.setattr(imports_service, "pdfium_page_texts", fake)
+    pages = imports_service.repair_scattered_pages(b"%PDF", [(1, normal), (2, scattered)])
+    assert asked == [[2]]  # só a página com defeito é relida
+    assert pages == [(1, normal), (2, good)]
+
+    # pdfium sem resposta, ou com bem menos texto: fica a remontagem pelos vãos
+    monkeypatch.setattr(
+        imports_service, "pdfium_page_texts", lambda data, numbers: {2: "quase nada"}
+    )
+    pages = imports_service.repair_scattered_pages(b"%PDF", [(2, scattered)])
+    assert pages == [(2, " ".join(f"palavra{n}" for n in range(60)))]
+    monkeypatch.setattr(imports_service, "pdfium_page_texts", lambda data, numbers: {})
+    assert imports_service.repair_scattered_pages(b"%PDF", [(2, scattered)]) == pages
+    # sem página com defeito, o pdfium nem é chamado
+    monkeypatch.setattr(imports_service, "pdfium_page_texts", lambda *a: 1 / 0)
+    assert imports_service.repair_scattered_pages(b"%PDF", [(1, normal)]) == [(1, normal)]
+
+
+def test_pdfium_reads_a_real_pdf_and_survives_garbage():
+    from app.services.imports import pdfium_page_texts
+    from tests.fixtures.pdf import make_text_pdf
+
+    pdf = make_text_pdf([["PORTUGUES: Ortografia."], ["MATEMATICA: Fracoes."]])
+    texts = pdfium_page_texts(pdf, [2, 1, 9])  # página que não existe é só ignorada
+    assert (
+        texts[1].strip() == "PORTUGUES: Ortografia." and texts[2].strip() == "MATEMATICA: Fracoes."
+    )
+    assert 9 not in texts
+    assert pdfium_page_texts(b"isto nao e um pdf", [1]) == {}

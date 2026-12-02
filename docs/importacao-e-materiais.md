@@ -36,6 +36,23 @@ página no fim da linha ("..... 12") viram `page`. No máximo dois níveis abaix
 (tópico → subtópico). Sem matéria identificável, usa-se "Geral". Em PDF a leitura é mais
 estrita (só linhas com cara de sumário).
 
+## PDF que sai uma palavra por linha
+Há geradores de PDF que gravam cada palavra como um trecho de texto separado. A extração normal
+(`pypdf`) devolve então uma palavra por linha, e as linhas deixam de significar alguma coisa: o
+leitor montava matérias como "PORTUGUESA · LÍNGUA" e "HTTP", e o título "CONTEÚDO PROGRAMÁTICO"
+ficava colado no parágrafo seguinte.
+
+`imports.repair_scattered_pages` confere cada página (`word_per_line`: 30 ou mais linhas, 60% ou
+mais com uma palavra só) e conserta só as que têm o defeito:
+
+1. relê a página pelo **pdfium** (`pdfium_page_texts`), o motor de PDF do Chrome, que remonta as
+   linhas pela posição das palavras, como numa seleção de texto no navegador;
+2. se o pdfium falhar ou devolver bem menos texto, remonta pelo **tamanho dos vãos**
+   (`rejoin_words`): duas ou mais linhas em branco, ou três ou mais espaços seguidos, são a
+   quebra de verdade; o resto é o espaço entre as palavras.
+
+Página com texto normal não é tocada, e o pdfium só é chamado quando há página com defeito.
+
 ## Edital: onde está o conteúdo e qual leitor vale
 `imports.edital_proposal` roda antes da heurística geral, em PDF e em texto colado:
 
