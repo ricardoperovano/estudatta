@@ -23,6 +23,8 @@ import {
   validatePagesRead,
 } from "@/components/app/session-progress";
 
+const PRESETS = ["15", "30", "45", "60"];
+
 /**
  * Folha "Registrar tempo": presets 15/30/45/60/Outro, tipo de estudo (+ questões/acertos), quando, conteúdo,
  * páginas. Em leitura pergunta quantas páginas foram lidas (o marcador do livro avança); nas demais
@@ -34,18 +36,23 @@ export function ManualEntrySheet({
   open,
   onOpenChange,
   defaultDate,
+  defaultMinutes,
 }: {
   card: TodayCard;
   cards: TodayCard[];
   open: boolean;
   onOpenChange: (o: boolean) => void;
   defaultDate?: string;
+  /** duração já conhecida (ex.: tempo que o cronômetro contou e não foi registrado) */
+  defaultMinutes?: number;
 }) {
   const user = useUser();
   const manual = useManualSession();
   const [activityId, setActivityId] = React.useState(card.activity.id);
-  const [preset, setPreset] = React.useState<string>("30");
-  const [custom, setCustom] = React.useState("");
+  const known = defaultMinutes && defaultMinutes > 0 ? Math.round(defaultMinutes) : 0;
+  const knownIsPreset = PRESETS.includes(String(known));
+  const [preset, setPreset] = React.useState<string>(known ? (knownIsPreset ? String(known) : "outro") : "30");
+  const [custom, setCustom] = React.useState(known && !knownIsPreset ? String(known) : "");
   const [date, setDate] = React.useState(defaultDate || todayIso());
   const [time, setTime] = React.useState("");
   const [note, setNote] = React.useState("");

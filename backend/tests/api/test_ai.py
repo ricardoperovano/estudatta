@@ -221,6 +221,85 @@ def test_bad_output_returns_502_and_changes_nothing(user_client, monkeypatch):
     assert user_client.get(f"{API}/ai/status").json()["remaining_today"] == 2
 
 
+def test_answer_cut_by_the_size_limit_tells_the_person_what_to_do(user_client, monkeypatch):
+    """Texto longo: a resposta bate no limite e vem cortada. Não é "formato inesperado" (502,
+    falha nossa): é um pedido que não cabe (422), com o que fazer e o consumo registrado."""
+    cut = AiResult(data={}, model="modelo-falso", tokens_in=2100, tokens_out=2000, latency_ms=9)
+    _enable_ai(monkeypatch, [AiError("ai_output_too_long", "cortada", usage=cut)])
+    act = make_activity(user_client)
+    r = user_client.post(f"{API}/ai/suggest-structure", json={"text": "Edital longo " * 500})
+    assert r.status_code == 422, r.text
+    err = r.json()["error"]
+    assert err["code"] == "ai_output_too_long"
+    assert "longo demais" in err["message"] and "partes menores" in err["message"]
+    assert "Nada foi alterado" in err["message"]
+    assert user_client.get(f"{API}/activities/{act['id']}/subjects").json() == []
+    row = _usage()[0]
+    assert (row["status"], row["error_code"]) == ("failed", "ai_output_too_long")
+    assert row["model"] == "modelo-falso" and row["tokens_out"] == 2000
+
+
+class _AiHttp:
+    """Troca o httpx.Client do cliente de IA por uma resposta pronta."""
+
+    def __init__(self, body, status=200):
+        self.body, self.status = body, status
+
+    def __call__(self, *args, **kwargs):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def post(self, url, json=None, headers=None):
+        outer = self
+
+        class Res:
+            status_code = outer.status
+
+            def json(self):
+                return outer.body
+
+        return Res()
+
+
+def _completion(content, finish_reason="stop"):
+    return {
+        "model": "gpt-teste",
+        "choices": [{"finish_reason": finish_reason, "message": {"content": content}}],
+        "usage": {"prompt_tokens": 300, "completion_tokens": 2000},
+    }
+
+
+def test_http_client_tells_a_cut_answer_from_a_malformed_one(monkeypatch):
+    monkeypatch.setattr(settings, "AI_API_KEY", "chave-de-teste")
+    client = ai_integration.HttpAiClient()
+
+    def call(body):
+        monkeypatch.setattr(ai_integration.httpx, "Client", _AiHttp(body))
+        return client.complete_json(system="s", user="u")
+
+    ok = call(_completion('{"subjects": []}'))
+    assert ok.data == {"subjects": []} and ok.tokens_out == 2000 and ok.model == "gpt-teste"
+    # cortada no limite: o JSON não fecha, mas o motivo é o tamanho
+    try:
+        call(_completion('{"subjects": [{"title": "Portugu', finish_reason="length"))
+        raise AssertionError("deveria ter falhado")
+    except AiError as exc:
+        assert exc.code == "ai_output_too_long"
+        assert exc.usage is not None and exc.usage.tokens_out == 2000
+    # terminou normalmente e mesmo assim não é JSON: aí sim, formato inesperado
+    for bad in (_completion("não é json"), _completion("[1, 2]"), {"choices": []}):
+        try:
+            call(bad)
+            raise AssertionError("deveria ter falhado")
+        except AiError as exc:
+            assert exc.code == "ai_bad_output" and exc.usage is None
+
+
 # --- Cotas -------------------------------------------------------------------------------
 
 

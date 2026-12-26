@@ -59,10 +59,14 @@ export default function TodayPage() {
   // tour de boas-vindas: começa quando o plano de hoje carregou e há objetivo na tela
   usePageTour(hojeTour, !!today.data && today.data.data.cards.length > 0);
   const wantsManual = params.get("registrar") === "1";
+  // vindo do cronômetro que terminou fora deste aparelho: objetivo, duração e dia já conhecidos
+  const manualActivity = params.get("objetivo");
+  const manualMinutes = Number(params.get("minutos")) || undefined;
+  const manualDate = /^\d{4}-\d{2}-\d{2}$/.test(params.get("data") ?? "") ? params.get("data")! : undefined;
   const closeManual = () => {
     setManualFor(null);
     if (wantsManual) {
-      params.delete("registrar");
+      for (const k of ["registrar", "objetivo", "minutos", "data"]) params.delete(k);
       setParams(params, { replace: true });
     }
   };
@@ -271,10 +275,12 @@ export default function TodayPage() {
 
       {(manualFor ?? (wantsManual ? first : null)) ? (
         <ManualEntrySheet
-          card={(manualFor ?? first)!}
+          card={(manualFor ?? (wantsManual ? cards.find((c) => c.activity.id === manualActivity) : null) ?? first)!}
           cards={cards}
           open
           onOpenChange={(o) => !o && closeManual()}
+          defaultMinutes={manualFor ? undefined : manualMinutes}
+          defaultDate={manualFor ? undefined : manualDate}
         />
       ) : null}
     </div>

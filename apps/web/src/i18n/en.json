@@ -3009,5 +3009,14 @@
   "checkout não concluído": "checkout not completed",
   "Checkout não concluído": "Checkout not completed",
   "Escolheu o teste grátis no cadastro, mas não informou o cartão: o teste não começou e nada foi cobrado. O plano da conta é o de “Direitos de acesso”, acima.": "Chose the free trial at signup but did not enter the card: the trial did not start and nothing was charged. The account's plan is the one under “Access rights”, above.",
-  "Abriu o pagamento e não concluiu: nada foi cobrado. O plano da conta é o de “Direitos de acesso”, acima.": "Opened the payment and did not complete it: nothing was charged. The account's plan is the one under “Access rights”, above."
+  "Abriu o pagamento e não concluiu: nada foi cobrado. O plano da conta é o de “Direitos de acesso”, acima.": "Opened the payment and did not complete it: nothing was charged. The account's plan is the one under “Access rights”, above.",
+  "menos de 1 min": "less than 1 min",
+  "Esta sessão foi encerrada em outro aparelho ou em outra aba {{v0}} e registrou {{v1}}.": "This session was finished on another device or in another tab {{v0}} and recorded {{v1}}.",
+  "Esta sessão já tinha sido encerrada em outro aparelho ou em outra aba e registrou {{v0}}.": "This session had already been finished on another device or in another tab and recorded {{v0}}.",
+  "Esta sessão foi descartada em outro aparelho ou em outra aba {{v0}}, e nada dela ficou registrado.": "This session was discarded on another device or in another tab {{v0}}, and nothing from it was recorded.",
+  "Esta sessão já tinha sido descartada em outro aparelho ou em outra aba, e nada dela ficou registrado.": "This session had already been discarded on another device or in another tab, and nothing from it was recorded.",
+  "Depois disso, este aparelho ainda contou {{v0}} de foco, que não foram registrados. Se você estudou nesse tempo, registre agora.": "After that, this device still counted {{v0}} of focus, which were not recorded. If you studied during that time, log it now.",
+  "Registrar {{v0}}": "Log {{v0}}",
+  "Não registrar": "Don't log",
+  "Entendi": "Got it"
 }

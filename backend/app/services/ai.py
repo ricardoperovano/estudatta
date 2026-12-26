@@ -269,9 +269,11 @@ def _call[T: BaseModel](
     schema: type[T],
     max_tokens: int | None = None,
     input_chars: int | None = None,
+    too_long_message: str | None = None,
 ) -> tuple[T, AiResult]:
     """Chama o modelo e valida a saída. `input_chars` é o tamanho do *documento* (sem o
-    envelope <documento>); é o que conta para o limite e para o registro de uso."""
+    envelope <documento>); é o que conta para o limite e para o registro de uso.
+    `too_long_message` diz à pessoa o que fazer quando a resposta não coube no limite."""
     chars = len(prompt) if input_chars is None else input_chars
     _check_available(db, user, action, chars)
     try:
@@ -279,9 +281,19 @@ def _call[T: BaseModel](
             system=system, user=prompt, max_tokens=max_tokens
         )
     except AiError as exc:
-        _record(db, user, action, "failed", input_chars=chars, error_code=exc.code)
+        _record(
+            db, user, action, "failed", input_chars=chars, result=exc.usage, error_code=exc.code
+        )
         if exc.code == "ai_disabled":
             raise ServiceUnavailable(exc.message, code="ai_disabled") from exc
+        if exc.code == "ai_output_too_long":
+            # o pedido é que não cabe: 422 (a pessoa resolve mudando o que enviou), não falha nossa
+            raise ApiError(
+                too_long_message
+                or _("A resposta da IA ficou longa demais e veio cortada. Nada foi alterado."),
+                code=exc.code,
+                status_code=422,
+            ) from exc
         status_code = 502 if exc.code == "ai_bad_output" else 503
         raise ApiError(exc.message, code=exc.code, status_code=status_code) from exc
     try:
@@ -348,6 +360,11 @@ def suggest_structure(
         prompt=prompt,
         schema=ProposalIn,
         input_chars=len(source),
+        too_long_message=_(
+            "Este texto é longo demais para a sugestão por IA: a resposta não coube no limite. "
+            "Nada foi alterado. Envie o conteúdo em partes menores (uma matéria por vez) "
+            "ou ajuste a lista à mão."
+        ),
     )
     if job is not None:
         job.ai_used = True

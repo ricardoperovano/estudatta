@@ -18,10 +18,13 @@ import { useActiveSession, useActivities, useInvalidateAll, useToday, keys } fro
 import { useUser } from "@/api/session";
 import { api, unwrap, errorMessage, isNetworkError, ApiError } from "@/api/client";
 import { shouldAdopt } from "./adopt";
+import { isGhostTimer } from "./ghost";
+import { endedElsewhere, isOpenOnServer, minutesToOffer, type EndedElsewhere } from "./ended";
 import { elapsedSeconds, useTimerStore } from "./store";
 import type { LocalTimer } from "@/offline/db";
 import { enqueueOp } from "@/offline/sync";
-import { fmtClock, fmtMinutes, fmtRemaining } from "@/lib/format";
+import { fmtClock, fmtDateTimeShort, fmtMinutes, fmtRemaining, fmtTime, isoDate } from "@/lib/format";
+import { useOnline } from "@/lib/online";
 import { uuid } from "@/lib/utils";
 import { toast } from "@/components/ui/toast";
 import type { StudySession } from "@/api/types";
@@ -43,6 +46,71 @@ import {
   validatePagesRead,
 } from "@/components/app/session-progress";
 import type { Activity } from "@/api/types";
+
+/** Aviso de que a sessão terminou fora desta tela, com a oferta de lançar o tempo que sobrou. */
+function EndedElsewhereBanner({
+  info,
+  onRegister,
+  onDismiss,
+}: {
+  info: EndedElsewhere;
+  onRegister: (minutes: number) => void;
+  onDismiss: () => void;
+}) {
+  const end = info.endedAt ? new Date(info.endedAt) : null;
+  const when = !end
+    ? ""
+    : isoDate(end) === isoDate(new Date())
+      ? tx("às {{v0}}", { v0: fmtTime(end) })
+      : tx("em {{v0}}", { v0: fmtDateTimeShort(end) });
+  const recorded = info.recordedSeconds < 60 ? tx("menos de 1 min") : fmtMinutes(info.recordedSeconds);
+  const what =
+    info.outcome === "finished"
+      ? end
+        ? tx("Esta sessão foi encerrada em outro aparelho ou em outra aba {{v0}} e registrou {{v1}}.", {
+            v0: when,
+            v1: recorded,
+          })
+        : tx("Esta sessão já tinha sido encerrada em outro aparelho ou em outra aba e registrou {{v0}}.", {
+            v0: recorded,
+          })
+      : end
+        ? tx("Esta sessão foi descartada em outro aparelho ou em outra aba {{v0}}, e nada dela ficou registrado.", {
+            v0: when,
+          })
+        : tx("Esta sessão já tinha sido descartada em outro aparelho ou em outra aba, e nada dela ficou registrado.");
+  const minutes = minutesToOffer(info.unrecordedSeconds);
+  return (
+    <Banner
+      kind="conflict"
+      actions={
+        minutes > 0 ? (
+          <>
+            <Button size="sm" variant="secondary" onClick={() => onRegister(minutes)}>
+              {tx("Registrar {{v0}}", { v0: fmtMinutes(minutes * 60) })}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={onDismiss}>
+              {tx("Não registrar")}
+            </Button>
+          </>
+        ) : (
+          <Button size="sm" variant="ghost" onClick={onDismiss}>
+            {tx("Entendi")}
+          </Button>
+        )
+      }
+    >
+      {what}
+      {minutes > 0
+        ? " " +
+          tx(
+            "Depois disso, este aparelho ainda contou {{v0}} de foco, que não foram registrados. Se você estudou nesse tempo, registre agora.",
+            { v0: fmtMinutes(minutes * 60) },
+          )
+        : null}
+    </Banner>
+  );
+}
 
 /**
  * Cronômetro: número 72/96px tnum; controles Pausar / Encerrar; "Ajustar tempo ou trocar conteúdo".
@@ -73,6 +141,9 @@ export default function TimerPage() {
     device_id: string | null;
   } | null>(null);
   const [starting, setStarting] = React.useState(false);
+  // a sessão deste cronômetro terminou fora desta tela (outro aparelho, outra aba)
+  const [ended, setEnded] = React.useState<EndedElsewhere | null>(null);
+  const online = useOnline();
   const objetivoParam = params.get("objetivo");
   const tourReady = hydrated && !activities.isPending;
   usePageTour(sessaoInicioTour, tourReady && !timer && !objetivoParam);
@@ -149,6 +220,7 @@ export default function TimerPage() {
       version: serverActive.version,
       synced: true,
     });
+    setEnded(null); // assumiu outra sessão: o aviso da anterior já cumpriu o papel
   }, [serverActive, user, activities.data, setTimer]);
   React.useEffect(() => {
     const ok = shouldAdopt({
@@ -181,6 +253,7 @@ export default function TimerPage() {
       return;
     }
     setError(null);
+    setEnded(null); // começou outra sessão: o aviso da anterior já cumpriu o papel
     setStarting(true);
     const client_uuid = uuid();
     const startedAt = new Date().toISOString();
@@ -261,6 +334,59 @@ export default function TimerPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hydrated, user, timer, objetivoParam, active.isPending, active.data, activities.isPending]);
 
+  // Sessão que terminou fora desta tela enquanto o cronômetro daqui seguia contando. Antes, o
+  // servidor recusava pausar/retomar/encerrar e a tela só mostrava a recusa: a pessoa estudava
+  // horas com um cronômetro que não registrava nada. Agora o cronômetro para, a tela explica o
+  // que houve e oferece lançar o tempo contado depois do fim.
+  // Só age com a palavra do servidor sobre *esta* sessão; sem resposta, nada muda.
+  const reconciling = React.useRef(false);
+  const reconcileEnded = async (local: LocalTimer, known?: StudySession): Promise<boolean> => {
+    if (!user || !local.session_id || reconciling.current) return false;
+    reconciling.current = true;
+    try {
+      let server: StudySession | null = known ?? null;
+      if (!server) {
+        try {
+          server = unwrap(
+            await api.GET("/api/v1/sessions/{session_id}", {
+              params: { path: { session_id: local.session_id } },
+            }),
+          ) as StudySession;
+        } catch (e) {
+          // 404: o servidor não tem mais a sessão. Qualquer outra falha: sem resposta confiável.
+          if (!(e instanceof ApiError) || e.status !== 404) return false;
+        }
+      }
+      if (isOpenOnServer(server)) return false;
+      const info = endedElsewhere(local, server, Date.now());
+      autoStarted.current = true; // não iniciar outra sessão sozinho no lugar desta
+      await forgetActive(local.session_id);
+      await clearTimer(user.id);
+      setFinishOpen(false);
+      setAdjustOpen(false);
+      setError(null);
+      setEnded(info);
+      invalidate();
+      return true;
+    } finally {
+      reconciling.current = false;
+    }
+  };
+
+  // o servidor já respondeu que a sessão aberta não é a deste cronômetro: confere e encerra aqui
+  React.useEffect(() => {
+    if (!timer || busy) return;
+    const ghost = isGhostTimer({
+      timer,
+      serverActive: active.data ?? null,
+      serverAnswered: active.isSuccess,
+      answeredAt: active.dataUpdatedAt,
+      online,
+    });
+    if (ghost) void reconcileEnded(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [timer, busy, active.data, active.isSuccess, active.dataUpdatedAt, online]);
+
   const transition = async (kind: "pause" | "resume") => {
     if (!timer || !user) return;
     setBusy(true);
@@ -293,7 +419,14 @@ export default function TimerPage() {
           client_uuid: timer.client_uuid,
           at,
         });
-      else setError(errorMessage(e));
+      else if (e instanceof ApiError && e.status === 409 && (await reconcileEnded(timer))) {
+        /* a sessão já tinha terminado fora daqui: o aviso na tela explica */
+      } else {
+        // o servidor não aplicou: o cronômetro volta ao que valia, em vez de seguir num estado
+        // que só existe neste aparelho
+        await setTimer(timer);
+        setError(errorMessage(e));
+      }
     } finally {
       setBusy(false);
     }
@@ -322,6 +455,14 @@ export default function TimerPage() {
             body: { at, note: note || null, ...extra },
           }),
         );
+        // já estava encerrada (em outro aparelho): o servidor devolve o que ficou registrado lá,
+        // não o que este cronômetro marcou. Dizer "registrados" aqui esconderia a diferença.
+        if (
+          s.status === "finished" &&
+          minutesToOffer(endedElsewhere(timer, s, Date.parse(at)).unrecordedSeconds) > 0 &&
+          (await reconcileEnded(timer, s))
+        )
+          return;
         await forgetActive(s.id);
         await clearTimer(user.id);
         invalidate();
@@ -367,6 +508,8 @@ export default function TimerPage() {
           tx("Vamos sincronizar quando você voltar à internet."),
         );
         nav("/app");
+      } else if (e instanceof ApiError && e.status === 409 && (await reconcileEnded(timer))) {
+        /* a sessão já tinha sido descartada fora daqui: o aviso na tela explica */
       } else setError(errorMessage(e));
     } finally {
       setBusy(false);
@@ -433,6 +576,19 @@ export default function TimerPage() {
         {reviewDialog}
         <h1 className="text-[25px]">{tx("Começar sessão")}</h1>
         {error ? <Banner kind="error">{error}</Banner> : null}
+        {ended ? (
+          <EndedElsewhereBanner
+            info={ended}
+            onRegister={(minutes) =>
+              nav(
+                `/app?registrar=1&objetivo=${ended.activityId}&minutos=${minutes}&data=${isoDate(
+                  ended.endedAt ? new Date(ended.endedAt) : new Date(),
+                )}`,
+              )
+            }
+            onDismiss={() => setEnded(null)}
+          />
+        ) : null}
         {conflict || fromOtherDevice ? (
           <Banner
             kind="conflict"

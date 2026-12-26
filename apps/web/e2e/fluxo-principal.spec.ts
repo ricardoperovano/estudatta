@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type BrowserContext, type Page } from "@playwright/test";
 
 /**
  * Fluxo E2E principal: cadastrar → onboarding (inglês 60 min/dia) → matéria/tópico →
@@ -160,6 +160,119 @@ test("cronômetro: iniciar, pausar, encerrar e um só vencedor entre abas", asyn
   await page.getByRole("button", { name: "Encerrar" }).click();
   await page.getByRole("button", { name: "Registrar", exact: true }).click();
   await expect(page).toHaveURL(/\/app$/);
+});
+
+/** Outra aba assume a sessão e a descarta: para a primeira aba, ela terminou "fora daqui". */
+async function discardInAnotherTab(context: BrowserContext) {
+  const other = await context.newPage();
+  await skipTours(other);
+  await other.goto("/app/sessao");
+  await other.getByRole("button", { name: "Encerrar" }).click();
+  await other.getByRole("button", { name: "Descartar", exact: true }).click();
+  await expect(other).toHaveURL(/\/app$/);
+  await other.close();
+}
+
+test("cronômetro: sessão descartada fora daqui para de contar em vez de recusar em silêncio", async ({
+  page,
+  context,
+}) => {
+  await register(page);
+  await onboarding(page);
+  await page.goto("/app/sessao");
+  await page.getByRole("button", { name: "Começar sessão" }).click();
+  await expect(page.getByText("Em sessão")).toBeVisible();
+  // esta aba não fica sabendo sozinha: só descobre quando o servidor recusar a pausa
+  await page.route("**/api/v1/sessions/active", (route) => route.abort());
+
+  await discardInAnotherTab(context);
+  await page.bringToFront();
+
+  await page.getByRole("button", { name: "Pausar" }).click();
+  // antes: "A sessão não está em andamento." e o relógio seguia contando
+  await expect(page.getByRole("heading", { name: "Começar sessão" })).toBeVisible();
+  const notice = page.getByRole("alert").filter({ hasText: "foi descartada em outro aparelho ou em outra aba" });
+  await expect(notice).toBeVisible();
+  await expect(notice).toContainText("nada dela ficou registrado");
+  await expect(page.getByText("A sessão não está em andamento.")).toHaveCount(0);
+  // poucos segundos de diferença: não há tempo a oferecer
+  await notice.getByRole("button", { name: "Entendi" }).click();
+  await expect(notice).toHaveCount(0);
+
+  // e dá para começar outra normalmente
+  await page.unroute("**/api/v1/sessions/active");
+  await page.getByRole("button", { name: "Começar sessão" }).click();
+  await expect(page.getByText("Em sessão")).toBeVisible();
+  await page.getByRole("button", { name: "Encerrar" }).click();
+  await page.getByRole("button", { name: "Descartar", exact: true }).click();
+  await expect(page).toHaveURL(/\/app$/);
+});
+
+test("cronômetro: o tempo contado depois do descarte é oferecido para registro", async ({ page, context }) => {
+  await register(page);
+  await onboarding(page);
+  await page.clock.install();
+  await page.goto("/app/sessao");
+  await page.getByRole("button", { name: "Começar sessão" }).click();
+  await expect(page.getByText("Em sessão")).toBeVisible();
+
+  await discardInAnotherTab(context);
+  await page.bringToFront();
+
+  // 25 minutos estudando com o cronômetro desta aba, sem saber do descarte
+  await page.clock.fastForward("25:00");
+  // ao voltar para o app, a consulta da sessão ativa roda de novo e a tela percebe sozinha
+  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+
+  const notice = page.getByRole("alert").filter({ hasText: "foi descartada em outro aparelho ou em outra aba" });
+  await expect(notice).toBeVisible();
+  await expect(notice).toContainText("este aparelho ainda contou 25 min de foco");
+  await notice.getByRole("button", { name: "Registrar 25 min" }).click();
+
+  // a folha de registro abre com a duração já preenchida
+  await expect(page).toHaveURL(/\/app\?/);
+  const sheet = page.getByRole("dialog", { name: "Registrar tempo" });
+  await expect(sheet.getByLabel("Minutos")).toHaveValue("25");
+  await sheet.getByRole("button", { name: "Salvar 25 min" }).click();
+  await expect(page.getByText("25 min registrados")).toBeVisible();
+  await expect(page).toHaveURL(/\/app$/);
+});
+
+test("cronômetro: encerrar uma sessão já encerrada fora daqui não diz que registrou o que não registrou", async ({
+  page,
+  context,
+}) => {
+  await register(page);
+  await onboarding(page);
+  await page.clock.install();
+  await page.goto("/app/sessao");
+  await page.getByRole("button", { name: "Começar sessão" }).click();
+  await expect(page.getByText("Em sessão")).toBeVisible();
+  await page.route("**/api/v1/sessions/active", (route) => route.abort());
+
+  // outra aba encerra (registra os poucos segundos que a sessão tinha)
+  const other = await context.newPage();
+  await skipTours(other);
+  await other.goto("/app/sessao");
+  await other.waitForTimeout(1500);
+  await other.getByRole("button", { name: "Encerrar" }).click();
+  await other.getByRole("button", { name: "Registrar", exact: true }).click();
+  await expect(other).toHaveURL(/\/app$/);
+  await other.close();
+  await page.bringToFront();
+
+  // aqui o relógio seguiu por mais 5 minutos; ao encerrar, o servidor devolve a sessão como
+  // ficou lá, e a tela não pode comemorar "registrados" como se fossem os 5 minutos daqui
+  await page.clock.fastForward("05:00");
+  await page.getByRole("button", { name: "Encerrar" }).click();
+  await page.getByRole("button", { name: "Registrar", exact: true }).click();
+  const notice = page.getByRole("alert").filter({ hasText: "foi encerrada em outro aparelho ou em outra aba" });
+  await expect(notice).toBeVisible();
+  await expect(notice).toContainText("e registrou menos de 1 min");
+  await expect(notice).toContainText("este aparelho ainda contou 5 min de foco");
+  await expect(notice.getByRole("button", { name: "Registrar 5 min" })).toBeVisible();
+  await notice.getByRole("button", { name: "Não registrar" }).click();
+  await expect(notice).toHaveCount(0);
 });
 
 test("logout limpa o cache privado e a rota privada volta a exigir login", async ({ page }) => {

@@ -20,10 +20,12 @@ log = get_logger("ai")
 
 
 class AiError(Exception):
-    def __init__(self, code: str, message: str | None = None):
+    def __init__(self, code: str, message: str | None = None, *, usage: AiResult | None = None):
         super().__init__(message or code)
         self.code = code
         self.message = message or code
+        # quando o modelo chegou a responder (resposta cortada): o que ele consumiu, para o registro
+        self.usage = usage
 
 
 @dataclass
@@ -86,14 +88,39 @@ class HttpAiClient(AiClient):
             raise AiError("ai_unavailable", "O serviço de IA recusou a solicitação.")
         try:
             body = resp.json()
-            content = body["choices"][0]["message"]["content"]
+            choice = body["choices"][0]
+            content = choice["message"]["content"]
+            usage = body.get("usage") or {}
+        except (KeyError, IndexError, TypeError, ValueError, AttributeError) as exc:
+            log.warning("ai.bad_output", model=self.model, latency_ms=latency)
+            raise AiError("ai_bad_output", "A resposta da IA veio em formato inesperado.") from exc
+        if choice.get("finish_reason") == "length":
+            # a resposta bateu no limite de tamanho e veio cortada no meio: o JSON não fecha.
+            # Não é defeito do modelo nem do formato; é texto demais para caber na resposta.
+            log.warning(
+                "ai.output_truncated",
+                model=self.model,
+                latency_ms=latency,
+                tokens_out=usage.get("completion_tokens"),
+            )
+            raise AiError(
+                "ai_output_too_long",
+                "A resposta da IA passou do tamanho permitido e veio cortada.",
+                usage=AiResult(
+                    data={},
+                    model=body.get("model") or self.model,
+                    tokens_in=usage.get("prompt_tokens"),
+                    tokens_out=usage.get("completion_tokens"),
+                    latency_ms=latency,
+                ),
+            )
+        try:
             data = json.loads(content)
             if not isinstance(data, dict):
                 raise ValueError("saída não é um objeto")
-        except (KeyError, IndexError, TypeError, ValueError) as exc:
+        except (TypeError, ValueError) as exc:
             log.warning("ai.bad_output", model=self.model, latency_ms=latency)
             raise AiError("ai_bad_output", "A resposta da IA veio em formato inesperado.") from exc
-        usage = body.get("usage") or {}
         log.info(
             "ai.completion",
             model=body.get("model") or self.model,

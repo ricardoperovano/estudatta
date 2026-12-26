@@ -563,6 +563,8 @@ MESSAGES: dict[str, str] = {
     "O serviço de IA está ocupado. Tente em instantes.": "The AI service is busy. Try again in a moment.",
     "O serviço de IA recusou a solicitação.": "The AI service rejected the request.",
     "A resposta da IA veio em formato inesperado.": "The AI response came in an unexpected format.",
+    "A resposta da IA ficou longa demais e veio cortada. Nada foi alterado.": "The AI response was too long and got cut off. Nothing was changed.",
+    "Este texto é longo demais para a sugestão por IA: a resposta não coube no limite. Nada foi alterado. Envie o conteúdo em partes menores (uma matéria por vez) ou ajuste a lista à mão.": "This text is too long for the AI suggestion: the response did not fit the limit. Nothing was changed. Send the content in smaller parts (one subject at a time) or adjust the list by hand.",
     "Os recursos de IA não estão habilitados neste ambiente.": "AI features aren’t enabled in this environment.",
     "O plano gratuito não precisa de assinatura.": "The free plan doesn’t need a subscription.",
     "Este cupom dá dias grátis: use-o em Planos, sem pagamento.": "This coupon gives free days: use it under Plans, no payment needed.",

@@ -38,6 +38,10 @@ rotas normais depois que o usuário revisa.
 A chamada pede `response_format=json_object` e a resposta é validada por schema Pydantic.
 Inválida → `502 ai_bad_output` e nada muda. Timeout (`AI_TIMEOUT_SECONDS`, padrão 45 s) e erros
 do provedor → `503` com código próprio (`ai_timeout`, …).
+Resposta cortada pelo limite de tamanho (`finish_reason=length`, `AI_MAX_OUTPUT_TOKENS`) → `422
+ai_output_too_long`, com a orientação do que fazer (na sugestão de estrutura: enviar em partes
+menores ou ajustar à mão). Não é `ai_bad_output`: o formato estava certo, o texto é que não coube.
+O consumo da chamada fica registrado em `ai_usage`.
 
 ## Privacidade e segurança
 - Todo texto do usuário ou de documento vai ao modelo entre `<documento>` e `</documento>`, com
