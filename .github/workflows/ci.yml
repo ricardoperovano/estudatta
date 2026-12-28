@@ -4,12 +4,14 @@
 # deploy da API. Ele entra no servidor por SSH e roda infra/scripts/deploy-server.sh, que faz
 # backup do banco, aplica as migrações e reinicia os serviços.
 #
+# O SSH do servidor não é público: o runner liga uma VPN, publica e desliga.
+#
 # Segredos necessários (Settings → Secrets and variables → Actions):
-#   DEPLOY_HOST         endereço do servidor (IP ou nome)
-#   DEPLOY_USER         usuário SSH
-#   DEPLOY_SSH_KEY      chave privada de uma chave criada só para o deploy
-#   DEPLOY_KNOWN_HOSTS  saída de `ssh-keyscan -H <servidor>` (confere a identidade do servidor)
-#   DEPLOY_PORT         opcional; porta SSH se não for a 22
+#   DEPLOY_USER      usuário SSH
+#   VPN_CONF         configuração WireGuard da entrada deste projeto
+#   VPN_SSH_KEY      chave privada criada só para este deploy
+#   VPN_KNOWN_HOSTS  identidade do servidor na rede interna
+#   VPN_HOST         endereço do servidor na rede interna
 name: CI
 
 on:
@@ -113,28 +115,39 @@ jobs:
       cancel-in-progress: false
     environment: production
     steps:
-      - name: Chave e identidade do servidor
+      # O servidor só aceita SSH por dentro da rede. O runner entra por uma VPN, com uma
+      # entrada só deste projeto, que alcança apenas a porta SSH do servidor.
+      - name: Liga a VPN
         env:
-          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          VPN_CONF: ${{ secrets.VPN_CONF }}
+          VPN_SSH_KEY: ${{ secrets.VPN_SSH_KEY }}
+          VPN_KNOWN_HOSTS: ${{ secrets.VPN_KNOWN_HOSTS }}
         run: |
-          if [ -z "$DEPLOY_SSH_KEY" ] || [ -z "$DEPLOY_KNOWN_HOSTS" ]; then
-            echo "::error::Faltam os segredos DEPLOY_SSH_KEY e/ou DEPLOY_KNOWN_HOSTS."; exit 1
+          set -euo pipefail
+          if [ -z "$VPN_CONF" ] || [ -z "$VPN_SSH_KEY" ] || [ -z "$VPN_KNOWN_HOSTS" ]; then
+            echo "::error::Faltam os segredos VPN_CONF, VPN_SSH_KEY e/ou VPN_KNOWN_HOSTS."; exit 1
           fi
-          install -m 700 -d ~/.ssh
-          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
-          chmod 600 ~/.ssh/deploy_key
-          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          command -v wg-quick >/dev/null || { sudo apt-get -qq update && sudo apt-get -yqq install wireguard-tools >/dev/null; }
+          umask 077
+          mkdir -p ~/.ssh
+          printf '%s\n' "$VPN_SSH_KEY" > ~/.ssh/deploy_key
+          printf '%s\n' "$VPN_KNOWN_HOSTS" > ~/.ssh/deploy_known_hosts
+          printf '%s\n' "$VPN_CONF" | sudo tee /etc/wireguard/deploy.conf >/dev/null
+          # sem saída: o wg-quick mostraria os endereços da rede no log
+          sudo wg-quick up deploy >/dev/null 2>&1 || { echo "::error::A VPN não ligou."; exit 1; }
       - name: Deploy
         env:
-          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          VPN_HOST: ${{ secrets.VPN_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
-          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
         run: |
-          ssh -i ~/.ssh/deploy_key -p "${DEPLOY_PORT:-22}" \
-            -o StrictHostKeyChecking=yes -o BatchMode=yes -o ServerAliveInterval=30 \
-            "$DEPLOY_USER@$DEPLOY_HOST" \
+          ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/deploy_known_hosts \
+            -o ConnectTimeout=20 -o ServerAliveInterval=30 \
+            "$DEPLOY_USER@$VPN_HOST" \
             'cd /opt/estudatta && bash infra/scripts/deploy-server.sh'
+      - name: Desliga a VPN
+        if: always()
+        run: sudo wg-quick down deploy >/dev/null 2>&1 || true
       - name: Confere a API no ar
         run: |
           for i in $(seq 1 10); do
